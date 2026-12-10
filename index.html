@@ -1547,141 +1547,177 @@
     async function startRealPvpSearch() {
         if (!currentUser) { alert('⚠️ Сначала войдите в аккаунт!'); return; }
         if (!navigator.onLine) { alert('❌ Нет интернета!'); return; }
-        await firebaseAuthReady;
-        if (!firebaseAuth.currentUser) { alert('❌ Firebase Auth не подключён'); return; }
-
-        isRealPvp = true;
-        pvpType = 'real';
-        pvpSearching = true;
-        pvpMyUid = String(currentUser.uid);
-        pvpStatus.textContent = '🔍 Поиск соперника...';
-        pvpResult.innerHTML = '<span style="color:#f9ca24;">Ищем игрока в сети...</span>';
-        pvpFindBtn.style.display = 'none';
-        pvpCancelBtn.style.display = 'inline-block';
-        pvpBotBtn.style.display = 'none';
-        pvpRealBtn.style.display = 'none';
-
-        const betAmount = parseInt(betCoinsInput.value) || 0;
-        const skinBet = betSkinSelect.value || null;
 
         try {
-            await db.collection('pvp_queue').doc(pvpMyUid).delete().catch(() => {});
-            const now = Date.now();
-            const snap = await db.collection('pvp_queue').get();
-            let opponentDoc = null;
-            snap.forEach(doc => {
-                if (doc.id === pvpMyUid) return;
-                const d = doc.data() || {};
-                if (d.status === 'searching' && (now - (d.ts || 0)) < 30000 && !opponentDoc) {
-                    opponentDoc = { id: doc.id, data: d };
-                }
-            });
-
-            if (opponentDoc) {
-                const roomId = [pvpMyUid, opponentDoc.id].sort().join('_') + '_' + Date.now();
-                const isPlayer1 = pvpMyUid < opponentDoc.id;
-                const mySnake = isPlayer1 ? [[4,10],[4,11],[4,12]] : [[15,10],[15,11],[15,12]];
-                const oppSnake = isPlayer1 ? [[15,10],[15,11],[15,12]] : [[4,10],[4,11],[4,12]];
-                const totalBet = (betAmount || 0) + (opponentDoc.data.betCoins || 0);
-
-                await db.collection('pvp_rooms').doc(roomId).set({
-                    status: 'countdown',
-                    created: now,
-                    player1: isPlayer1 ? pvpMyUid : opponentDoc.id,
-                    player2: isPlayer1 ? opponentDoc.id : pvpMyUid,
-                    p1name: isPlayer1 ? (currentUser.username || 'Игрок') : (opponentDoc.data.username || 'Игрок'),
-                    p2name: isPlayer1 ? (opponentDoc.data.username || 'Игрок') : (currentUser.username || 'Игрок'),
-                    const mySnake = isP1Player1 ? ['4,10','4,11','4,12'] : ['15,10','15,11','15,12'];
-                    const oppSnake = isP1Player1 ? ['15,10','15,11','15,12'] : ['4,10','4,11','4,12'];
-
-                    p1dir: 'up', p2dir: 'up',
-                    food: [10, 10],
-                    coin: null,
-                    p1alive: true,
-                    p2alive: true,
-                    winner: null,
-                    betCoins: totalBet,
-                    betSkin: skinBet || opponentDoc.data.betSkin || null,
-                    lastUpdate: now
-                });
-
-                await db.collection('pvp_queue').doc(opponentDoc.id).delete().catch(() => {});
-
-                pvpRoomId = roomId;
-                pvpPlayerNumber = isPlayer1 ? 1 : 2;
-                pvpOpponent = { id: opponentDoc.id, name: opponentDoc.data.username || 'Игрок', isBot: false };
-                betCoins = totalBet;
-                betSkin = skinBet || opponentDoc.data.betSkin || null;
-
-                if (betAmount > 0) { coins -= betAmount; updateCoinsUI(); saveLocalUserData(); }
-
-                pvpSearching = false;
-                pvpStatus.textContent = '✅ Соперник найден!';
-                pvpResult.innerHTML = '<span style="color:#2ecc71;">✅ Найден игрок: ' + pvpOpponent.name + '!</span>';
-                pvpCancelBtn.style.display = 'none';
-                pvpRoomInfo.style.display = 'block';
-                pvpRoomInfo.innerHTML = '<span class="label">👤 Вы:</span> ' + currentUser.username +
-                    '<br><span class="label">👤 Соперник:</span> ' + pvpOpponent.name +
-                    '<br><span class="label">💰 Общая ставка:</span> ' + totalBet + ' 🪙 ' + (betSkin ? '🎨' : '');
-
-                setupPvpRoom(roomId);
+            await firebaseAuthReady;
+            if (!firebaseAuth.currentUser) {
+                alert('❌ Firebase Auth не подключён. Перезагрузите игру и войдите снова.');
                 return;
             }
 
-            await db.collection('pvp_queue').doc(pvpMyUid).set({
-                status: 'searching',
-                ts: Date.now(),
+            // Для документов Firestore используем именно Firebase UID,
+            // а не локальный числовой ID игрового аккаунта.
+            pvpMyUid = String(firebaseAuth.currentUser.uid);
+            isRealPvp = true;
+            pvpType = 'real';
+            pvpSearching = true;
+            pvpStatus.textContent = '🔍 Поиск соперника...';
+            pvpResult.innerHTML = '<span style="color:#f9ca24;">Ищем игрока в сети...</span>';
+            pvpFindBtn.style.display = 'none';
+            pvpCancelBtn.style.display = 'inline-block';
+            pvpBotBtn.style.display = 'none';
+            pvpRealBtn.style.display = 'none';
+
+            const betAmount = Math.max(0, parseInt(betCoinsInput.value, 10) || 0);
+            const requestedSkinBet = betSkinSelect.value || null;
+            const myQueueRef = db.collection('pvp_queue').doc(pvpMyUid);
+            const now = Date.now();
+
+            // Сначала публикуем собственную заявку. Соперник может найти её
+            // сразу после этой записи.
+            await myQueueRef.set({
+                uid: pvpMyUid,
                 username: currentUser.username || 'Игрок',
+                status: 'searching',
+                ts: now,
                 betCoins: betAmount,
-                betSkin: skinBet,
-                uid: pvpMyUid
+                betSkin: requestedSkinBet,
+                protocol: 2
             });
 
+            // Слушаем только собственную заявку: соперник атомарно поменяет
+            // её статус на matched и запишет roomId.
             if (pvpQueueUnsub) pvpQueueUnsub();
-            pvpQueueUnsub = db.collection('pvp_queue').onSnapshot(async () => {
-                if (!pvpSearching) return;
-                const rooms = await db.collection('pvp_rooms')
-                    .where('status', '==', 'countdown')
-                    .where('created', '>', Date.now() - 60000).get();
-                rooms.forEach(doc => {
-                    const d = doc.data();
-                    if ((d.player1 === pvpMyUid || d.player2 === pvpMyUid) && !pvpRoomId) {
-                        pvpSearching = false;
-                        pvpRoomId = doc.id;
-                        pvpPlayerNumber = (d.player1 === pvpMyUid) ? 1 : 2;
-                        pvpOpponent = {
-                            id: pvpPlayerNumber === 1 ? d.player2 : d.player1,
-                            name: pvpPlayerNumber === 1 ? d.p2name : d.p1name,
-                            isBot: false
-                        };
-                        betCoins = d.betCoins || 0;
-                        betSkin = d.betSkin || null;
-                        pvpStatus.textContent = '✅ Соперник найден!';
-                        pvpResult.innerHTML = '<span style="color:#2ecc71;">✅ Найден игрок: ' + pvpOpponent.name + '!</span>';
-                        pvpCancelBtn.style.display = 'none';
-                        pvpRoomInfo.style.display = 'block';
-                        pvpRoomInfo.innerHTML = '<span class="label">👤 Вы:</span> ' + currentUser.username +
-                            '<br><span class="label">👤 Соперник:</span> ' + pvpOpponent.name +
-                            '<br><span class="label">💰 Общая ставка:</span> ' + betCoins + ' 🪙 ' + (betSkin ? '🎨' : '');
-                        setupPvpRoom(doc.id);
-                    }
-                });
+            pvpQueueUnsub = myQueueRef.onSnapshot(doc => {
+                if (!pvpSearching || !doc.exists) return;
+                const data = doc.data() || {};
+                if (data.status === 'matched' && data.roomId && !pvpRoomId) {
+                    pvpSearching = false;
+                    if (pvpTimeout) { clearTimeout(pvpTimeout); pvpTimeout = null; }
+                    const isPlayer1 = data.playerNumber === 1;
+                    pvpRoomId = data.roomId;
+                    pvpPlayerNumber = isPlayer1 ? 1 : 2;
+                    pvpOpponent = {
+                        id: data.opponentUid || '',
+                        name: data.opponentName || 'Игрок',
+                        isBot: false
+                    };
+                    betCoins = data.betCoins || 0;
+                    betSkin = data.betSkin || null;
+                    pvpStatus.textContent = '✅ Соперник найден!';
+                    pvpResult.innerHTML = '<span style="color:#2ecc71;">✅ Найден игрок: ' + pvpOpponent.name + '!</span>';
+                    pvpCancelBtn.style.display = 'none';
+                    pvpRoomInfo.style.display = 'block';
+                    pvpRoomInfo.textContent = '👤 Вы: ' + (currentUser.username || 'Игрок') +
+                        ' | 👤 Соперник: ' + pvpOpponent.name +
+                        ' | 💰 Общая ставка: ' + betCoins + ' 🪙';
+                    if (pvpQueueUnsub) { pvpQueueUnsub(); pvpQueueUnsub = null; }
+                    myQueueRef.delete().catch(() => {});
+                    setupPvpRoom(pvpRoomId);
+                }
+            }, err => {
+                console.error('PvP queue listener:', err);
+                pvpStatus.textContent = '❌ Ошибка подключения к очереди';
             });
+
+            // Ищем свежую заявку. Само сопоставление выполняется транзакцией:
+            // обе заявки и комната меняются атомарно, поэтому одну пару
+            // игроков нельзя одновременно распределить в две комнаты.
+            const queueSnap = await db.collection('pvp_queue')
+                .where('status', '==', 'searching')
+                .get();
+            const candidates = [];
+            queueSnap.forEach(doc => {
+                if (doc.id === pvpMyUid) return;
+                const data = doc.data() || {};
+                if (data.protocol !== 2) return;
+                if (data.uid && data.uid !== doc.id) return;
+                if (Date.now() - (data.ts || 0) <= 30000) {
+                    candidates.push({ ref: doc.ref, id: doc.id, data });
+                }
+            });
+
+            for (const candidate of candidates) {
+                if (!pvpSearching) break;
+                const roomRef = db.collection('pvp_rooms').doc();
+                const result = await db.runTransaction(async transaction => {
+                    const mySnap = await transaction.get(myQueueRef);
+                    const opponentSnap = await transaction.get(candidate.ref);
+                    if (!mySnap.exists || !opponentSnap.exists) return null;
+                    const mine = mySnap.data() || {};
+                    const theirs = opponentSnap.data() || {};
+
+                    // Кто-то уже успел подобрать меня — listener получит roomId.
+                    if (mine.status === 'matched' && mine.roomId) {
+                        return { roomId: mine.roomId };
+                    }
+                    if (mine.status !== 'searching' || theirs.status !== 'searching') return null;
+                    if (Date.now() - (theirs.ts || 0) > 30000) return null;
+
+                    const player1Uid = pvpMyUid < candidate.id ? pvpMyUid : candidate.id;
+                    const player2Uid = pvpMyUid < candidate.id ? candidate.id : pvpMyUid;
+                    const player1Data = player1Uid === pvpMyUid ? mine : theirs;
+                    const player2Data = player2Uid === pvpMyUid ? mine : theirs;
+                    const totalBet = (Math.max(0, Number(mine.betCoins) || 0)) +
+                        (Math.max(0, Number(theirs.betCoins) || 0));
+                    const roomData = {
+                        status: 'countdown',
+                        created: Date.now(),
+                        player1: player1Uid,
+                        player2: player2Uid,
+                        p1name: player1Data.username || 'Игрок',
+                        p2name: player2Data.username || 'Игрок',
+                        p1snake: [[4,10],[4,11],[4,12]],
+                        p2snake: [[15,10],[15,11],[15,12]],
+                        p1dir: 'up',
+                        p2dir: 'up',
+                        food: [10,10],
+                        coin: null,
+                        p1alive: true,
+                        p2alive: true,
+                        winner: null,
+                        betCoins: totalBet,
+                        betSkin: mine.betSkin || theirs.betSkin || null,
+                        lastUpdate: Date.now()
+                    };
+                    transaction.set(roomRef, roomData);
+                    transaction.update(myQueueRef, {
+                        status: 'matched', roomId: roomRef.id,
+                        playerNumber: pvpMyUid === player1Uid ? 1 : 2,
+                        opponentUid: candidate.id,
+                        opponentName: theirs.username || 'Игрок',
+                        betCoins: totalBet,
+                        betSkin: roomData.betSkin
+                    });
+                    transaction.update(candidate.ref, {
+                        status: 'matched', roomId: roomRef.id,
+                        playerNumber: candidate.id === player1Uid ? 1 : 2,
+                        opponentUid: pvpMyUid,
+                        opponentName: mine.username || 'Игрок',
+                        betCoins: totalBet,
+                        betSkin: roomData.betSkin
+                    });
+                    return { roomId: roomRef.id };
+                });
+                if (result && result.roomId) break;
+            }
 
             if (pvpTimeout) clearTimeout(pvpTimeout);
             pvpTimeout = setTimeout(async () => {
-                if (pvpSearching && !pvpRoomId) {
-                    pvpSearching = false;
-                    await db.collection('pvp_queue').doc(pvpMyUid).delete().catch(() => {});
-                    if (pvpQueueUnsub) { pvpQueueUnsub(); pvpQueueUnsub = null; }
-                    pvpStatus.textContent = '❌ Соперник не найден';
-                    pvpResult.innerHTML = '<span style="color:#e74c3c;">❌ Никого нет в сети. Попробуйте позже.</span>';
-                    pvpFindBtn.style.display = 'inline-block';
-                    pvpCancelBtn.style.display = 'none';
-                    pvpBotBtn.style.display = 'inline-block';
-                    pvpRealBtn.style.display = 'inline-block';
-                    isRealPvp = false;
-                }
+                if (!pvpSearching || pvpRoomId) return;
+                pvpSearching = false;
+                try {
+                    const latest = await myQueueRef.get();
+                    if (latest.exists && latest.data().status === 'searching') await myQueueRef.delete();
+                } catch (_) {}
+                if (pvpQueueUnsub) { pvpQueueUnsub(); pvpQueueUnsub = null; }
+                pvpStatus.textContent = '❌ Соперник не найден';
+                pvpResult.innerHTML = '<span style="color:#e74c3c;">❌ Никого нет в сети. Попробуйте позже.</span>';
+                pvpFindBtn.style.display = 'inline-block';
+                pvpCancelBtn.style.display = 'none';
+                pvpBotBtn.style.display = 'inline-block';
+                pvpRealBtn.style.display = 'inline-block';
+                isRealPvp = false;
             }, 30000);
         } catch (err) {
             console.error('PvP search error:', err);
